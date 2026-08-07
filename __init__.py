@@ -9,6 +9,10 @@ import substance_painter
 import substance_painter.application
 import substance_painter.textureset
 import substance_painter.event
+import substance_painter.export
+import substance_painter.project
+import substance_painter.resource
+import substance_painter.ui
 
 IS_QT5 = substance_painter.application.version_info() < (10, 1, 0)
 if IS_QT5:
@@ -17,7 +21,7 @@ else:
     from PySide6 import QtWidgets, QtCore, QtGui
 
 # --- CONFIGURATION ---
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 # Dynamically locate the plugin's root directory
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -140,15 +144,18 @@ class NVTTWorker(QtCore.QThread):
         if not self.mipmap_options["generate"]:
             command.append("-nomips")
         else:
-            filter_flag = f"-{self.mipmap_options['filter'].lower()}"
-            if filter_flag in ["-box", "-triangle", "-kaiser", "-mitchell"]:
-                 command.append(filter_flag)
+            filter_val = self.mipmap_options['filter'].lower()
+            if filter_val == "mitchell":
+                filter_val = "mitchell-netravali"
+            
+            if filter_val in ["box", "triangle", "kaiser", "mitchell-netravali"]:
+                command.extend(["-mipfilter", filter_val])
 
             if self.mipmap_options["min_size"] > 1:
-                command.extend(["--min-mip-size", str(self.mipmap_options["min_size"])])
+                command.extend(["-min-mip-size", str(self.mipmap_options["min_size"])])
 
             if self.mipmap_options["max_count"] > 0:
-                command.extend(["--max-mip-count", str(self.mipmap_options["max_count"])])
+                command.extend(["-max-mip-count", str(self.mipmap_options["max_count"])])
 
             is_color_map = any(kw in base_name.lower() for kw in ["basecolor", "diffuse", "albedo"])
             if self.mipmap_options["gamma"] and is_color_map:
@@ -198,6 +205,191 @@ class NVTTWorker(QtCore.QThread):
                 self.finished_success.emit(total_files)
         except Exception as e:
             self.finished_with_errors.emit(0, total_files, str(e))
+
+class CollapsibleGroupWidget(QtWidgets.QWidget):
+    toggled = QtCore.Signal(bool)
+
+    def __init__(self, title, is_checked=True, parent=None):
+        super().__init__(parent)
+        
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 15, 0, 0)
+        layout.setSpacing(2)
+        
+        self.header_layout = QtWidgets.QHBoxLayout()
+        self.toggle_btn = QtWidgets.QToolButton()
+        self.toggle_btn.setArrowType(QtCore.Qt.RightArrow)
+        self.toggle_btn.setCheckable(True)
+        self.toggle_btn.setChecked(False)
+        self.toggle_btn.setStyleSheet("border: none; background: transparent; padding: 2px;")
+        
+        self.title_label = QtWidgets.QLabel(title)
+        font = self.title_label.font()
+        font.setBold(True)
+        self.title_label.setFont(font)
+        
+        self.header_layout.addWidget(self.toggle_btn)
+        self.header_layout.addWidget(self.title_label)
+        self.header_layout.addStretch()
+        
+        self.content_widget = QtWidgets.QWidget()
+        self.content_layout = QtWidgets.QGridLayout(self.content_widget)
+        self.content_layout.setContentsMargins(30, 5, 5, 10) 
+        self.content_widget.setVisible(False)
+        
+        layout.addLayout(self.header_layout)
+        layout.addWidget(self.content_widget)
+        
+        self.toggle_btn.toggled.connect(self.on_toggle)
+
+    def on_toggle(self, checked):
+        self.toggle_btn.setArrowType(QtCore.Qt.DownArrow if checked else QtCore.Qt.RightArrow)
+        self.content_widget.setVisible(checked)
+        
+    def isChecked(self):
+        return True
+        
+    def setChecked(self, checked):
+        pass
+
+SUBSTANCE_STYLESHEET = """
+QWidget {
+    background-color: #2b2b2b;
+    color: #d9d9d9;
+    font-family: "Segoe UI", "Open Sans", sans-serif;
+    font-size: 11px;
+}
+QLabel, QCheckBox, QToolButton {
+    background: transparent;
+}
+QComboBox, QLineEdit {
+    background-color: #1e1e1e;
+    border: 1px solid #3c3c3c;
+    border-radius: 2px;
+    padding: 3px 5px;
+}
+QSpinBox {
+    background-color: #1e1e1e;
+    border: 1px solid #3c3c3c;
+    border-radius: 2px;
+}
+QComboBox:hover, QLineEdit:hover, QSpinBox:hover {
+    border: 1px solid #5a5a5a;
+}
+QPushButton {
+    background-color: #3e3e3e;
+    border: 1px solid #5a5a5a;
+    border-radius: 2px;
+    padding: 5px 15px;
+}
+QPushButton:hover {
+    background-color: #4d4d4d;
+    border: 1px solid #777777;
+}
+QPushButton:pressed {
+    background-color: #0078d7;
+    border: 1px solid #0078d7;
+    color: white;
+}
+QProgressBar {
+    background-color: #1e1e1e;
+    border: 1px solid #3c3c3c;
+    border-radius: 2px;
+    text-align: center;
+}
+QProgressBar::chunk {
+    background-color: #0078d7;
+}
+QScrollArea {
+    border: none;
+    background-color: #2b2b2b;
+}
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    background-color: #1e1e1e;
+    border: 1px solid #3c3c3c;
+    border-radius: 2px;
+}
+QCheckBox::indicator:checked {
+    background-color: #0078d7;
+    border: 1px solid #0078d7;
+}
+QCheckBox::indicator:hover {
+    border: 1px solid #5a5a5a;
+}
+"""
+
+class SmartPathComboBox(QtWidgets.QComboBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setEditable(True)
+        self.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
+        self.setMinimumWidth(100)
+        self.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(1)
+        self.full_path = ""
+        self.lineEdit().installEventFilter(self)
+        self.lineEdit().editingFinished.connect(self._on_edit_finished)
+        self.currentIndexChanged.connect(self._on_index_changed)
+
+    def _on_index_changed(self, index):
+        if index >= 0:
+            self.set_path(self.itemText(index))
+
+    def _on_edit_finished(self):
+        text = self.lineEdit().text()
+        if "…" not in text and "..." not in text:
+            self.full_path = text
+            self.update_elision()
+
+    def update_elision(self):
+        if self.full_path and not self.lineEdit().hasFocus():
+            metrics = self.lineEdit().fontMetrics()
+            elided = metrics.elidedText(self.full_path, QtCore.Qt.ElideMiddle, self.width() - 25)
+            self.lineEdit().blockSignals(True)
+            self.lineEdit().setText(elided)
+            self.lineEdit().blockSignals(False)
+
+    def eventFilter(self, obj, event):
+        if obj == self.lineEdit():
+            if event.type() == QtCore.QEvent.FocusIn:
+                self.lineEdit().blockSignals(True)
+                self.lineEdit().setText(self.full_path)
+                self.lineEdit().blockSignals(False)
+            elif event.type() == QtCore.QEvent.FocusOut:
+                self.update_elision()
+            elif event.type() == QtCore.QEvent.Resize:
+                self.update_elision()
+        return super().eventFilter(obj, event)
+
+    def set_path(self, path):
+        self.full_path = path
+        self.update_elision()
+
+    def text(self):
+        text = self.lineEdit().text()
+        return self.full_path if ("…" in text or "..." in text) else text
+
+    def setText(self, path):
+        self.set_path(path)
+
+    def add_to_history(self, path):
+        if not path: return
+        path = path.replace('\\', '/')
+        items = [self.itemText(i) for i in range(self.count())]
+        if path in items:
+            items.remove(path)
+        items.insert(0, path)
+        items = items[:5]
+        self.blockSignals(True)
+        self.clear()
+        self.addItems(items)
+        self.set_path(path)
+        self.blockSignals(False)
+        
+    def get_history(self):
+        return [self.itemText(i) for i in range(self.count())]
 
 class TextureSetWidget(QtWidgets.QWidget):
     """Custom Accordion-style widget for individual texture sets"""
@@ -271,19 +463,21 @@ class DDSExporterWidget(QtWidgets.QWidget):
             print(f"NVTT Init Error: {e}")
 
     def setup_ui(self):
-        content_widget = QtWidgets.QWidget()
-        content_layout = QtWidgets.QVBoxLayout(content_widget)
-        content_layout.setContentsMargins(10, 10, 10, 10)
+        self.setStyleSheet(SUBSTANCE_STYLESHEET)
         
+        main_layout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(10, 10, 10, 10)
+        
+        # --- TOP STATIC AREA ---
         dir_layout = QtWidgets.QHBoxLayout()
-        self.dir_input = QtWidgets.QLineEdit()
-        self.dir_input.setPlaceholderText("Select output directory...")
-        self.dir_input.textChanged.connect(self.save_state) 
+        self.dir_input = SmartPathComboBox()
+        self.dir_input.lineEdit().setPlaceholderText("Select output directory...")
+        self.dir_input.lineEdit().textChanged.connect(self.save_state) 
         self.dir_btn = QtWidgets.QPushButton("Browse")
         self.dir_btn.clicked.connect(self.browse_directory)
         dir_layout.addWidget(self.dir_input)
         dir_layout.addWidget(self.dir_btn)
-        content_layout.addLayout(dir_layout)
+        main_layout.addLayout(dir_layout)
 
         grid_layout = QtWidgets.QGridLayout()
         grid_layout.setColumnStretch(0, 0)
@@ -292,10 +486,12 @@ class DDSExporterWidget(QtWidgets.QWidget):
         grid_layout.addWidget(QtWidgets.QLabel("Export Preset:"), 0, 0)
         self.preset_combo = QtWidgets.QComboBox()
         self.preset_combo.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.preset_combo.setMinimumWidth(100)
         grid_layout.addWidget(self.preset_combo, 0, 1)
         
         grid_layout.addWidget(QtWidgets.QLabel("Global Resolution:"), 1, 0)
         self.res_combo = QtWidgets.QComboBox()
+        self.res_combo.setMinimumWidth(100)
         self.resolutions = {"8192": 13, "4096": 12, "2048": 11, "1024": 10, "512": 9, "256": 8}
         self.res_combo.addItems(list(self.resolutions.keys()))
         self.res_combo.setCurrentText("2048")
@@ -304,6 +500,7 @@ class DDSExporterWidget(QtWidgets.QWidget):
 
         grid_layout.addWidget(QtWidgets.QLabel("Global Format:"), 2, 0)
         self.global_format_combo = QtWidgets.QComboBox()
+        self.global_format_combo.setMinimumWidth(100)
         for name in FORMAT_MAP.keys():
             self.global_format_combo.addItem(name)
         self.global_format_combo.setCurrentText("BC7")
@@ -313,22 +510,29 @@ class DDSExporterWidget(QtWidgets.QWidget):
         self.global_format_combo.currentTextChanged.connect(self.save_state)
         grid_layout.addWidget(self.global_format_combo, 2, 1)
 
-        content_layout.addLayout(grid_layout)
+        main_layout.addLayout(grid_layout)
         
         self.ts_header_label = QtWidgets.QLabel("Texture Sets / Per-Map Rules")
-        content_layout.addWidget(self.ts_header_label)
+        main_layout.addWidget(self.ts_header_label)
         
+        # --- SCROLLABLE TEXTURE SETS ---
         self.ts_container_widget = QtWidgets.QWidget()
         self.ts_container_layout = QtWidgets.QVBoxLayout(self.ts_container_widget)
         self.ts_container_layout.setContentsMargins(0, 0, 0, 0)
         self.ts_container_layout.setSpacing(2)
-        content_layout.addWidget(self.ts_container_widget)
         
-        self.mipmap_group = QtWidgets.QGroupBox("Mipmap Options")
-        self.mipmap_group.setCheckable(True) 
-        self.mipmap_group.setChecked(True)
+        scroll_area = QtWidgets.QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QtWidgets.QFrame.NoFrame) 
+        scroll_area.setWidget(self.ts_container_widget)
+        
+        main_layout.addWidget(scroll_area, stretch=1)
+        
+        # --- BOTTOM STATIC AREA ---
+        
+        self.mipmap_group = CollapsibleGroupWidget("Mipmap Options")
         self.mipmap_group.toggled.connect(self.save_state) 
-        mipmap_layout = QtWidgets.QGridLayout()
+        mipmap_layout = self.mipmap_group.content_layout
         mipmap_layout.setColumnStretch(0, 1)
         mipmap_layout.setColumnStretch(1, 0)
 
@@ -364,47 +568,83 @@ class DDSExporterWidget(QtWidgets.QWidget):
         self.filter_combo.setCurrentText("Mitchell")
         self.filter_combo.currentTextChanged.connect(self.save_state) 
         mipmap_layout.addWidget(self.filter_combo, 4, 1)
-        self.mipmap_group.setLayout(mipmap_layout)
-        content_layout.addWidget(self.mipmap_group)
-
-        content_layout.addStretch()
-
-        btn_v_layout = QtWidgets.QVBoxLayout()
-        btn_v_layout.setSpacing(5)
+        main_layout.addWidget(self.mipmap_group)
         
+        # --- STICKY FOOTER ---
         export_h_layout = QtWidgets.QHBoxLayout()
         self.export_btn = QtWidgets.QPushButton("Export to DDS")
         export_h_layout.addStretch()
         export_h_layout.addWidget(self.export_btn)
         export_h_layout.addStretch()
         
-        btn_v_layout.addLayout(export_h_layout)
-        
-        content_layout.addLayout(btn_v_layout)
+        main_layout.addLayout(export_h_layout)
         
         self.export_btn.clicked.connect(self.start_export_process)
-
-        content_layout.addSpacing(10)
 
         self.progress_bar = QtWidgets.QProgressBar()
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(True)
-        content_layout.addWidget(self.progress_bar)
+        main_layout.addWidget(self.progress_bar)
 
-        scroll_area = QtWidgets.QScrollArea()
-        scroll_area.setWidgetResizable(True)
-        scroll_area.setFrameShape(QtWidgets.QFrame.NoFrame) 
-        content_widget.setMinimumWidth(380) 
-        scroll_area.setWidget(content_widget)
+        self.version_layout = QtWidgets.QHBoxLayout()
+        self.version_layout.addStretch()
         
-        main_layout = QtWidgets.QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addWidget(scroll_area)
+        self.update_btn = QtWidgets.QPushButton("Check for Updates")
+        self.update_btn.setStyleSheet("color: #4CAF50; border: none; font-size: 10px; background: transparent; text-decoration: underline;")
+        self.update_btn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.update_btn.clicked.connect(self.check_for_updates)
+        self.version_layout.addWidget(self.update_btn)
 
         version_label = QtWidgets.QLabel(f"v{__version__}")
-        version_label.setAlignment(QtCore.Qt.AlignRight)
-        version_label.setStyleSheet("color: gray; font-size: 10px; padding: 2px 6px;")
-        main_layout.addWidget(version_label)
+        version_label.setStyleSheet("color: gray; font-size: 10px; padding: 0px;")
+        self.version_layout.addWidget(version_label)
+        
+        main_layout.addLayout(self.version_layout)
+        
+
+    def check_for_updates(self):
+        repo = "cs-dev-09/DDS_Exporter" 
+        url = f"https://api.github.com/repos/{repo}/releases/latest"
+        
+        self.update_btn.setText("Checking...")
+        self.update_btn.setEnabled(False)
+        QtWidgets.QApplication.processEvents()
+        
+        try:
+            # Use curl to bypass Substance Painter's embedded Python socket restrictions (WinError 10013)
+            result = subprocess.run(
+                ["curl", "-s", url], 
+                capture_output=True, text=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            data = json.loads(result.stdout)
+            
+            if "message" in data and "Not Found" in data["message"]:
+                QtWidgets.QMessageBox.warning(self, "Update Check", "Could not find releases for this repository on GitHub.")
+                return
+                
+            raw_tag = data.get("tag_name", "")
+            match = re.search(r'(\d+\.\d+\.\d+)', raw_tag)
+            latest_version = match.group(1) if match else raw_tag.lstrip("v")
+            
+            if not latest_version:
+                QtWidgets.QMessageBox.warning(self, "Update Check", "Could not parse version from GitHub. Make sure you have created a Release.")
+                return
+                
+            if latest_version != __version__:
+                msg = QtWidgets.QMessageBox(self)
+                msg.setWindowTitle("Update Available")
+                msg.setText(f"A new version (v{latest_version}) is available!\nYou are currently using v{__version__}.")
+                msg.setInformativeText("Would you like to open the GitHub releases page to download it?")
+                msg.setStandardButtons(QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+                if msg.exec_() == QtWidgets.QMessageBox.Yes:
+                    QtGui.QDesktopServices.openUrl(QtCore.QUrl(data.get("html_url", "")))
+            else:
+                QtWidgets.QMessageBox.information(self, "Up to Date", f"You are using the latest version (v{__version__}).")
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, "Update Check Failed", f"Could not check for updates.\nError: {e}")
+        finally:
+            self.update_btn.setText("Check for Updates")
+            self.update_btn.setEnabled(True)
 
     def populate_texture_sets(self):
         if not substance_painter.project.is_open():
@@ -413,12 +653,10 @@ class DDSExporterWidget(QtWidgets.QWidget):
         was_loading = getattr(self, 'is_loading_ui', False)
         self.is_loading_ui = True 
             
-        for i in reversed(range(self.ts_container_layout.count())):
-            w = self.ts_container_layout.itemAt(i).widget()
-            if w:
-                w.hide()
-                self.ts_container_layout.removeWidget(w)
-                w.deleteLater()
+        while self.ts_container_layout.count():
+            item = self.ts_container_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
         self.ts_widgets.clear()
         self.ts_settings.clear()
         
@@ -437,6 +675,8 @@ class DDSExporterWidget(QtWidgets.QWidget):
             
             self.ts_container_layout.addWidget(ts_widget)
             self.ts_widgets[ts_name] = ts_widget
+            
+        self.ts_container_layout.addStretch()
             
         if self.preset_combo.count() > 0:
             self.update_rules_ui(self.preset_combo.currentText())
@@ -480,6 +720,7 @@ class DDSExporterWidget(QtWidgets.QWidget):
             seen = set()
             return [x for x in maps if not (x in seen or seen.add(x))]
         except Exception as e:
+            print(f"DDS Exporter: Error parsing preset '{filepath}': {e}")
             return []
 
     def update_rules_ui(self, preset_name):
@@ -520,7 +761,6 @@ class DDSExporterWidget(QtWidgets.QWidget):
             layout.setColumnStretch(2, 0)
             
             ts_rules = self.ts_settings[ts_name].get("rules", {})
-            ts_fallback = self.ts_settings[ts_name].get("fallback", {"res": "Global", "comp": "Global"})
             
             row = 1
             for tmpl in map_templates:
@@ -533,11 +773,13 @@ class DDSExporterWidget(QtWidgets.QWidget):
                 lbl.setWordWrap(True)
                 
                 res_combo = QtWidgets.QComboBox()
+                res_combo.setMinimumWidth(80)
                 res_combo.addItems(res_pool)
                 res_combo.setCurrentText(rule["res"])
                 res_combo.currentTextChanged.connect(lambda val, t_set=ts_name, t_tmpl=tmpl: self.on_rule_value_changed(t_set, t_tmpl, "res", val))
                 
                 comp_combo = QtWidgets.QComboBox()
+                comp_combo.setMinimumWidth(80)
                 comp_combo.addItems(formats_pool)
                 for ci, fname in enumerate(formats_pool):
                     comp_combo.setItemData(ci, FORMAT_TOOLTIPS.get(fname, ""), QtCore.Qt.ToolTipRole)
@@ -548,23 +790,7 @@ class DDSExporterWidget(QtWidgets.QWidget):
                 layout.addWidget(res_combo, row, 1)
                 layout.addWidget(comp_combo, row, 2)
                 row += 1
-                
-            layout.addWidget(QtWidgets.QLabel("Fallback / Unknown:"), row, 0)
-            
-            fb_res = QtWidgets.QComboBox()
-            fb_res.addItems(res_pool)
-            fb_res.setCurrentText(ts_fallback["res"])
-            fb_res.currentTextChanged.connect(lambda val, t_set=ts_name: self.on_fallback_value_changed(t_set, "res", val))
-            
-            fb_comp = QtWidgets.QComboBox()
-            fb_comp.addItems(formats_pool)
-            for ci, fname in enumerate(formats_pool):
-                fb_comp.setItemData(ci, FORMAT_TOOLTIPS.get(fname, ""), QtCore.Qt.ToolTipRole)
-            fb_comp.setCurrentText(ts_fallback["comp"])
-            fb_comp.currentTextChanged.connect(lambda val, t_set=ts_name: self.on_fallback_value_changed(t_set, "comp", val))
-            
-            layout.addWidget(fb_res, row, 1)
-            layout.addWidget(fb_comp, row, 2)
+
             
             self.ts_settings[ts_name]["rules"] = ts_rules
 
@@ -575,11 +801,6 @@ class DDSExporterWidget(QtWidgets.QWidget):
     def on_rule_value_changed(self, ts_name, tmpl, key, value):
         if self.is_loading_ui: return
         self.ts_settings[ts_name]["rules"][tmpl][key] = value
-        self.save_state()
-
-    def on_fallback_value_changed(self, ts_name, key, value):
-        if self.is_loading_ui: return
-        self.ts_settings[ts_name]["fallback"][key] = value
         self.save_state()
 
     def get_global_prefs_path(self):
@@ -614,7 +835,8 @@ class DDSExporterWidget(QtWidgets.QWidget):
                 "gamma": self.gamma_chk.isChecked(),
                 "premult": self.premult_chk.isChecked(),
                 "filter": self.filter_combo.currentText()
-            }
+            },
+            "recent_paths": self.dir_input.get_history()
         }
         prefs_path = self.get_global_prefs_path()
         try:
@@ -641,6 +863,13 @@ class DDSExporterWidget(QtWidgets.QWidget):
                     self.gamma_chk.setChecked(mip.get("gamma", True))
                     self.premult_chk.setChecked(mip.get("premult", True))
                     self.filter_combo.setCurrentText(mip.get("filter", "Mitchell"))
+                
+                if "recent_paths" in legacy_data:
+                    paths = legacy_data["recent_paths"]
+                    self.dir_input.blockSignals(True)
+                    self.dir_input.clear()
+                    self.dir_input.addItems(paths)
+                    self.dir_input.blockSignals(False)
         except Exception:
             pass
 
@@ -700,7 +929,10 @@ class DDSExporterWidget(QtWidgets.QWidget):
 
     def browse_directory(self):
         directory = QtWidgets.QFileDialog.getExistingDirectory(self, "Select Output Directory")
-        if directory: self.dir_input.setText(directory)
+        if directory: 
+            self.dir_input.setText(directory)
+            self.dir_input.add_to_history(directory)
+            self.save_state()
 
     def start_export_process(self):
         if not substance_painter.project.is_open():
@@ -711,6 +943,9 @@ class DDSExporterWidget(QtWidgets.QWidget):
         if not final_out_dir or not os.path.exists(final_out_dir):
             QtWidgets.QMessageBox.warning(self, "Error", "Please select a valid output directory.")
             return
+            
+        self.dir_input.add_to_history(final_out_dir)
+        self.save_state()
             
         if not os.path.exists(NVTT_EXECUTABLE):
             QtWidgets.QMessageBox.critical(self, "NVTT Missing", f"Could not find the bundled NVTT executable.\n\nPlease ensure your plugin folder contains the 'bin' folder with 'nvcompress.exe' here:\n\n{NVTT_EXECUTABLE}")
@@ -821,6 +1056,7 @@ def start_plugin():
     project_edition_handler = substance_painter.event.DISPATCHER.connect(
         substance_painter.event.ProjectEditionEntered, on_project_changed
     )
+
 
 def close_plugin():
     global plugin_widget, project_opened_handler, project_created_handler, project_edition_handler
