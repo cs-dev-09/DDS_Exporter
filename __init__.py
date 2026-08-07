@@ -614,9 +614,14 @@ class DDSExporterWidget(QtWidgets.QWidget):
             # Use curl to bypass Substance Painter's embedded Python socket restrictions (WinError 10013)
             result = subprocess.run(
                 ["curl", "-s", url], 
-                capture_output=True, text=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW
             )
-            data = json.loads(result.stdout)
+            
+            if not result.stdout:
+                QtWidgets.QMessageBox.warning(self, "Update Check Failed", "Failed to retrieve data from GitHub.")
+                return
+                
+            data = json.loads(result.stdout.decode("utf-8", errors="ignore"))
             
             if "message" in data and "Not Found" in data["message"]:
                 QtWidgets.QMessageBox.warning(self, "Update Check", "Could not find releases for this repository on GitHub.")
